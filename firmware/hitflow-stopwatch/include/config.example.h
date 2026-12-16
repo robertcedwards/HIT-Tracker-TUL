@@ -29,3 +29,10 @@
 // UK "GMT0BST,M3.5.0/1,M10.5.0", Central Europe "CET-1CEST,M3.5.0,M10.5.0/3".
 #define NTP_SERVER "pool.ntp.org"
 #define TZ_INFO "EST5EDT,M3.2.0,M11.1.0"
+
+// --- Idle power-down (optional; defaults shown) ------------------------------
+// Milliseconds without button/touch input before each stage; 0 disables it.
+// Deep sleep only happens on battery and wakes on button A or B (reboots).
+// #define IDLE_CLOCK_MS       120000UL   // show the clock
+// #define IDLE_DISPLAY_OFF_MS 300000UL   // screen off
+// #define IDLE_DEEP_SLEEP_MS  900000UL   // deep sleep
