@@ -94,11 +94,15 @@ Stored in `.env` (gitignored). Set in Netlify dashboard for production.
 | `VITE_SUPABASE_URL` | `https://qaujynofythxbnhnczda.supabase.co` |
 | `VITE_SUPABASE_ANON_KEY` | Public anon key for Supabase client |
 | `SUPABASE_SERVICE_ROLE_KEY` | Service-role key — **server only** (`device-api` function). Bypasses RLS to write device-submitted sessions. Never expose to the client. |
-| `VITE_NEYNAR_API_KEY` | Farcaster/Neynar integration |
 | `VITE_APP_URL` | `https://hitflow.xyz` |
 | `VITE_MOONDREAM_API_URL` | `https://api.moondream.ai/v1` |
-| `VITE_MOONDREAM_API_KEY` | Moondream vision API key |
+| `MOONDREAM_API_KEY` | Moondream vision API key — **server only** (`moondream-proxy` function; non-`VITE_` so it never ships in the client bundle) |
 | `DSLD_API_KEY` | DSLD (Dietary Supplement Label Database) API key |
+| `ANTHROPIC_API_KEY` | Claude API key — **server only** (`agent-chat` function) |
+| `ANTHROPIC_MODEL` | Optional. Model for the coach chat; defaults to `claude-sonnet-5-5` |
+| `ANTHROPIC_EFFORT` | Optional. `low`/`medium`/`high`/`xhigh`/`max`; defaults to `low` (fast chat replies) |
+
+Netlify env changes only reach running functions after a redeploy.
 
 ## Auth
 - Google OAuth via Supabase Auth UI (`@supabase/auth-ui-react`)
@@ -117,7 +121,7 @@ Stored in `.env` (gitignored). Set in Netlify dashboard for production.
 - Netlify auto-deploys on push to `main`
 - Build command: `npm run build`
 - Publish directory: `dist`
-- No `netlify.toml` — configured via Netlify dashboard
+- `netlify.toml` sets the functions dir (`netlify/functions`, esbuild) and `netlify dev` (port 8888 → Vite 5173)
 
 ## Known patterns
 - All Supabase queries go through `src/lib/database.ts` (exercises) or `src/lib/supplements.ts` (supplements) — keep business logic out of components
