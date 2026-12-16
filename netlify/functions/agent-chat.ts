@@ -6,7 +6,14 @@ import ws from 'ws';
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
 const SUPABASE_ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
-const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
+const MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5';
+// Sonnet 5.5 thinks adaptively by default at effort "high"; "low" keeps chat
+// replies fast (Netlify sync functions time out at 10s by default).
+type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT: Effort = EFFORTS.includes(process.env.ANTHROPIC_EFFORT as Effort)
+  ? (process.env.ANTHROPIC_EFFORT as Effort)
+  : 'low';
 
 const SYSTEM_PROMPT = `You are Hit Flow Coach, an AI assistant embedded in a high-intensity training (HIT) app. The user tracks workouts (weight + time-under-load per exercise) and supplement intake. You help them analyze trends, spot plateaus, suggest progressions, and answer questions about their data.
 
@@ -300,6 +307,7 @@ export const handler: Handler = async (event) => {
       const resp = await client.messages.create({
         model: MODEL,
         max_tokens: 4096,
+        output_config: { effort: EFFORT },
         system: CACHED_SYSTEM,
         tools: CACHED_TOOLS,
         messages: convo,
