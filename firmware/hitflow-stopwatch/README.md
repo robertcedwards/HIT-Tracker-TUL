@@ -112,9 +112,25 @@ or clear NVS to re-pair.
 
 **Triple-tap button A** on the Select Exercise screen to reveal a full Memovox
 clock — hour/minute/second hands and "HitFlow.xyz" on the dial, kept accurate by
-the hardware RTC with an occasional NTP sync. **Any tap** returns to Select
-Exercise. Set your timezone via `TZ_INFO` (POSIX TZ string) and `NTP_SERVER` in
-`config.h` — see the examples in `config.example.h`.
+the hardware RTC with an occasional NTP sync. **Any tap** returns to the screen
+you came from. Set your timezone via `TZ_INFO` (POSIX TZ string) and `NTP_SERVER`
+in `config.h` — see the examples in `config.example.h`.
+
+### Idle sleep
+
+With no button/touch input (and no timer running) the watch powers down in stages:
+
+1. **2 min → clock.** The Memovox clock takes over; any tap returns to the screen
+   you left (a stopped, unsaved set stays on the timer screen).
+2. **5 min → screen off.** Any press wakes the screen back to the clock (that
+   press does nothing else).
+3. **15 min → deep sleep** (battery only). Press **A** or **B** to wake; the watch
+   reboots, reconnects, and lands on Select Exercise. A stopped-but-unsaved set
+   is queued first so it isn't lost. On USB power it stops at stage 2, so
+   flashing and the serial monitor keep working.
+
+Tune or disable each stage with `IDLE_CLOCK_MS` / `IDLE_DISPLAY_OFF_MS` /
+`IDLE_DEEP_SLEEP_MS` in `config.h` (`0` disables).
 
 ## Configuration
 

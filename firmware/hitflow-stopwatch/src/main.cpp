@@ -28,8 +28,28 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <time.h>
+#include <esp_sleep.h>
+#include <driver/rtc_io.h>
 
 #include "config.h"
+
+// Idle power-down, in ms since the last button/touch activity (0 disables a
+// stage). Stages: show the clock -> screen off -> deep sleep. Deep sleep only
+// happens on battery; on USB power it stays at screen-off so flashing and the
+// serial monitor keep working. Override in config.h.
+#ifndef IDLE_CLOCK_MS
+#define IDLE_CLOCK_MS 120000UL        // 2 min
+#endif
+#ifndef IDLE_DISPLAY_OFF_MS
+#define IDLE_DISPLAY_OFF_MS 300000UL  // 5 min
+#endif
+#ifndef IDLE_DEEP_SLEEP_MS
+#define IDLE_DEEP_SLEEP_MS 900000UL   // 15 min
+#endif
+
+// Front keys (active low, RTC-capable) — the deep-sleep wake sources.
+static const gpio_num_t PIN_BTN_A = GPIO_NUM_2;
+static const gpio_num_t PIN_BTN_B = GPIO_NUM_1;
 
 // NTP / timezone for the hidden clock mode. Override in config.h; defaults to US
 // Eastern. TZ_INFO is a POSIX TZ string (handles DST automatically).
@@ -90,6 +110,11 @@ static bool     ntpDone = false;       // NTP has synced the RTC at least once
 static uint32_t lastNtpMs = 0;         // millis() of last successful NTP sync
 static uint32_t aTaps[3] = {0, 0, 0};  // recent BtnA click times (triple-tap easter egg)
 static bool     lastSavedOnline = true;  // was the last submit accepted (vs queued)?
+
+static uint32_t lastActivityMs = 0;        // millis() of last button/touch input
+static bool     displayOff = false;        // screen asleep (idle stage 2)
+static bool     swallowInput = false;      // the press that woke the screen does nothing else
+static AppState clockReturnState = ST_PICK;  // where leaving the clock goes back to
 
 // ---------------------------------------------------------------------------
 // HTTP helpers
@@ -733,7 +758,8 @@ static void drawClock() {
   present();
 }
 
-static void enterClock() {
+static void enterClock(AppState returnTo = ST_PICK) {
+  clockReturnState = returnTo;
   // Sync on first entry, or if it's been over an hour.
   if (!ntpDone || millis() - lastNtpMs > 3600000UL) {
     drawMenuBg();
@@ -743,6 +769,111 @@ static void enterClock() {
   }
   state = ST_CLOCK;
   drawClock();
+}
+
+// Leave the clock for the screen it was entered from (keeps a stopped,
+// not-yet-saved set on the timer screen intact).
+static void exitClock() {
+  state = clockReturnState;
+  if (state == ST_WEIGHT) {
+    drawWeight();
+  } else if (state == ST_TIMER) {
+    drawTimer();
+  } else {
+    state = ST_PICK;
+    drawPick();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Idle power-down: clock -> screen off -> deep sleep
+// ---------------------------------------------------------------------------
+static bool userActive() {
+  return M5.BtnA.isPressed() || M5.BtnB.isPressed() || M5.Touch.getCount() > 0;
+}
+
+// VBUS present = plugged in. Polled over I2C, so cache it for a few seconds.
+static bool onUsbPower() {
+  static uint32_t lastCheck = 0;
+  static bool usb = true;
+  if (lastCheck == 0 || millis() - lastCheck > 5000) {
+    lastCheck = millis();
+    usb = M5.Power.getVBUSVoltage() > 4000;
+  }
+  return usb;
+}
+
+static void screenOff() {
+  displayOff = true;
+  M5.Display.setBrightness(0);
+  M5.Display.sleep();
+}
+
+static void screenOn() {
+  displayOff = false;
+  M5.Display.wakeup();
+  M5.Display.setBrightness(180);
+  if (state == ST_CLOCK) drawClock();
+}
+
+// Deep sleep until A or B is pressed. Waking reboots: WiFi reconnects, the token
+// is re-validated, and the RTC keeps the time. M5Unified has no wake pin for this
+// board (its deepSleep() would never wake), so the keys are armed here.
+static void enterDeepSleep() {
+  // A stopped set that was never saved would be lost on reboot: queue it; it
+  // uploads with its original timestamp on the next connection.
+  if (clockReturnState == ST_TIMER && !timerRunning && timerElapsedMs > 0) {
+    enqueueSession(sessionBody());
+  }
+  Serial.println("[power] deep sleep — press A or B to wake");
+  Serial.flush();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+
+  esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_B),
+                               ESP_EXT1_WAKEUP_ANY_LOW);
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);  // keep pull-ups
+  for (gpio_num_t p : {PIN_BTN_A, PIN_BTN_B}) {
+    rtc_gpio_pullup_en(p);
+    rtc_gpio_pulldown_dis(p);
+  }
+  M5.Power.deepSleep(0, false);  // screen off + esp_deep_sleep_start(); no return
+}
+
+// Runs every loop. Returns true when this frame's input should be ignored (the
+// press that woke the screen).
+static bool idleTick() {
+  uint32_t now = millis();
+  if (userActive() || timerRunning || state == ST_SENDING) {
+    lastActivityMs = now;
+    if (displayOff) {
+      screenOn();
+      swallowInput = true;
+    }
+  }
+  if (swallowInput) {
+    if (!userActive()) swallowInput = false;  // release frame: drop its click too
+    return true;
+  }
+  // Never idle out before the device is online and linked (and start the idle
+  // clock fresh once it is).
+  if (state == ST_WIFI || state == ST_PAIRING) {
+    lastActivityMs = now;
+    return false;
+  }
+
+  uint32_t idle = now - lastActivityMs;
+  if (IDLE_CLOCK_MS && state != ST_CLOCK && idle >= IDLE_CLOCK_MS) {
+    enterClock((state == ST_WEIGHT || state == ST_TIMER) ? state : ST_PICK);
+    return true;
+  }
+  if (IDLE_DISPLAY_OFF_MS && !displayOff && idle >= IDLE_DISPLAY_OFF_MS) {
+    screenOff();
+  }
+  if (IDLE_DEEP_SLEEP_MS && idle >= IDLE_DEEP_SLEEP_MS && !onUsbPower()) {
+    enterDeepSleep();
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -806,6 +937,10 @@ void setup() {
 
 void loop() {
   M5.update();
+  if (idleTick()) {
+    delay(10);
+    return;
+  }
 
   switch (state) {
     case ST_PAIRING: {
@@ -860,10 +995,10 @@ void loop() {
     }
 
     case ST_CLOCK:
-      if (M5.BtnA.wasClicked() || M5.BtnB.wasClicked()) {
-        state = ST_PICK;
-        drawPick();
-      } else {
+      if (M5.BtnA.wasClicked() || M5.BtnB.wasClicked() ||
+          M5.Touch.getDetail().wasClicked()) {
+        exitClock();
+      } else if (!displayOff) {
         static uint32_t lastClk = 0;
         if (millis() - lastClk > 250) {  // tick the second hand
           lastClk = millis();
